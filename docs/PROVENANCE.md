@@ -1,0 +1,5 @@
+# Source provenance and license boundaries
+
+Voss Agent Skills contains original instruction text, synthetic scenarios, an original dependency-free validator, tests, and project documentation authored for this independent catalog. The referenced official specifications and provider documentation are links for context; this catalog does not redistribute or bundle provider source code or logos. GitHub Actions are external build-time services referenced by pinned official commit IDs, not copied into this repository. Examples use fictional paths, hosts and records. No personal or customer records, production credentials, private vendor source, or other proprietary Voss products belong in this catalog.
+
+This catalog is distributed under the [MIT License](../LICENSE) to the extent applicable rights are held. It does not grant rights to other Voss code, services or marks, or imply endorsement by OpenAI, GitHub or any other platform. Contributors must submit only content they are authorized to contribute, identify third-party material, and preserve required notices. If provenance is unclear, keep the material out of the release until resolved.
