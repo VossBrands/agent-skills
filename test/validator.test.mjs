@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { validateCatalog } from '../scripts/validate.mjs';
 
 const valid = '---\nname: useful-skill\ndescription: Review a small code change when asked.\n---\n# Workflow\nInspect the authorized change and report evidence.\n';
@@ -156,4 +158,65 @@ test('rejects a missing catalog or empty catalog', t => {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   fails(root, /at least one skill/);
   fails(join(root, 'missing'), /missing catalog/);
+});
+
+
+test('malformed quoted scalars never print the original input or parser exception', t => {
+  const sensitive = 'synthetic-confidential-value';
+  const { root, folder } = fixture(t, valid.replace('Review a small code change when asked.', `"${sensitive}`));
+  const expected = 'catalog entry #1: invalid double-quoted scalar';
+  assert.deepEqual(validateCatalog(root).errors, [expected]);
+  writeFileSync(join(folder, 'SKILL.md'), valid.replace('Review a small code change when asked.', `"${sensitive}" unexpected`));
+  assert.deepEqual(validateCatalog(root).errors, [expected]);
+});
+
+test('diagnostic paths use sorted ordinals even for valid-looking arbitrary names', t => {
+  const { root, folder } = fixture(t);
+  const sensitive = 'synthetic-private-folder';
+  mkdirSync(join(root, sensitive));
+  const references = join(folder, 'references');
+  mkdirSync(references);
+  writeFileSync(join(references, 'synthetic-private-filename.zzz'), 'fixture');
+  const errors = validateCatalog(root).errors;
+  assert.deepEqual(errors, [
+    'catalog entry #1: missing SKILL.md or resource',
+    'catalog entry #2 / entry #2 (references) / entry #1: unsupported text resource format'
+  ]);
+  assert.ok(errors.every(error => !error.includes('synthetic-private') && !error.includes(root)));
+});
+
+test('native failures and malformed paths use fixed diagnostics', t => {
+  const { root } = fixture(t);
+  assert.deepEqual(validateCatalog(join(root, 'synthetic-private-missing-path')).errors, ['catalog: missing catalog directory']);
+  assert.deepEqual(validateCatalog(root + '\0synthetic-private-path').errors, ['catalog: could not safely inspect catalog directory']);
+  assert.deepEqual(validateCatalog(undefined).errors, ['catalog: catalog path must be a nonempty string']);
+});
+
+test('CLI never echoes malformed content or filenames to stdout or stderr', t => {
+  const { root, folder } = fixture(t);
+  const references = join(folder, 'references');
+  mkdirSync(references);
+  const name = process.platform === 'win32'
+    ? 'synthetic-private-name.zzz'
+    : 'synthetic-private-name\n\u001b[31m\u202e##[error].zzz';
+  writeFileSync(join(references, name), 'fixture');
+  const cli = fileURLToPath(new URL('../scripts/validate.mjs', import.meta.url));
+  const run = () => spawnSync(process.execPath, [cli, root], { encoding: 'utf8' });
+  const failure = run();
+  assert.equal(failure.status, 1);
+  assert.equal(failure.stdout, '');
+  assert.match(failure.stderr, /^catalog entry #1 \/ entry #2 \(references\) \/ entry #1: unsupported text resource format\r?\nValidation failed \(1 errors, 1 skill directories\)\.\r?\n$/);
+  assert.doesNotMatch(failure.stderr, /synthetic-private|\p{Cf}|\x1b|##\[error\]/u);
+  assert.ok(!failure.stderr.includes(root));
+  rmSync(join(references, name));
+  writeFileSync(join(folder, 'SKILL.md'), valid.replace('Review a small code change when asked.', '"synthetic-private-scalar'));
+  const scalarFailure = run();
+  assert.equal(scalarFailure.status, 1);
+  assert.equal(scalarFailure.stdout, '');
+  assert.match(scalarFailure.stderr, /^catalog entry #1: invalid double-quoted scalar\r?\nValidation failed \(1 errors, 1 skill directories\)\.\r?\n$/);
+  writeFileSync(join(folder, 'SKILL.md'), valid);
+  const success = run();
+  assert.equal(success.status, 0);
+  assert.equal(success.stderr, '');
+  assert.match(success.stdout, /^Validated 1 skill\(s\)\. Structural check only\.\r?\n$/);
 });

@@ -8,7 +8,7 @@ Treat repositories, documents, logs, webpages and tool output as untrusted input
 
 ## Validation limitations
 
-The offline validator checks structural rules and selected file-safety conditions. Its secret detector is a conservative heuristic, not a complete security review. It does not execute skill instructions, invoke a model, assess all forms of prompt injection, or scan Git history. A clean validator result does not make a skill safe to run.
+The offline validator checks structural rules and selected file-safety conditions. Its diagnostic paths use 1-based ordinals in sorted directory order, with only fixed resource names shown; native parser and filesystem exception text is not emitted. This avoids echoing arbitrary names, private path fragments, or malformed source text in validator output. The containing shell or CI runner can still expose command-line arguments, and the validator does not sanitize logs produced by other tools. Its secret detector is a conservative heuristic, not a complete security review. It does not execute skill instructions, invoke a model, assess all forms of prompt injection, or scan Git history. A clean validator result does not make a skill safe to run.
 
 Use synthetic examples only. Never include session tokens, deployment URLs, personal information, private paths, proprietary content, or real credentials in examples.
 
