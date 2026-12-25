@@ -12,20 +12,31 @@ const FILE_LIMIT = 1024 * 1024;
 const SKILL_LIMIT = 64 * 1024;
 const BODY_PLACEHOLDER = /\[(?:TODO|INSERT|REPLACE|COMPLETE)\s*:[^\]\r\n]+\]/i;
 
+// Only messages created by this module may appear in diagnostics. Native
+// exceptions may embed input fragments or absolute paths.
+class CatalogValidationError extends Error {}
+
+function safeIssue(issue, fallback) {
+  return issue instanceof CatalogValidationError ? issue.message : fallback;
+}
+
 function scalar(value) {
   const trimmed = value.trim();
   if (trimmed.startsWith('"')) {
-    const result = JSON.parse(trimmed);
-    if (typeof result !== 'string') throw new Error('expected a string scalar');
+    let result;
+    try { result = JSON.parse(trimmed); } catch {
+      throw new CatalogValidationError('invalid double-quoted scalar');
+    }
+    if (typeof result !== 'string') throw new CatalogValidationError('expected a string scalar');
     return result;
   }
   if (trimmed.startsWith("'")) {
-    if (!/^'(?:[^']|'')*'$/.test(trimmed)) throw new Error('invalid quoted scalar');
+    if (!/^'(?:[^']|'')*'$/.test(trimmed)) throw new CatalogValidationError('invalid quoted scalar');
     return trimmed.slice(1, -1).replace(/''/g, "'");
   }
   if (!trimmed || /^[,\[\]{}#&*!|>%@\x60]/.test(trimmed) || /^[-?:](?:\s|$)/.test(trimmed) ||
       /(^|\s)#|:(?:\s|$)/.test(trimmed) || /^(?:true|false|null|~|[+-]?\d+(?:\.\d+)?)$/i.test(trimmed)) {
-    throw new Error('expected a plain string or quoted scalar');
+    throw new CatalogValidationError('expected a plain string or quoted scalar');
   }
   return trimmed;
 }
@@ -37,27 +48,27 @@ function metadata(lines) {
     const line = lines[index++];
     if (!line.trim() || /^\s*#/.test(line)) continue;
     const match = /^([a-z][a-z-]*):[ ]*(.*)$/.exec(line);
-    if (!match) throw new Error('invalid top-level metadata syntax');
+    if (!match) throw new CatalogValidationError('invalid top-level metadata syntax');
     const [, key, value] = match;
-    if (key !== 'name' && key !== 'description' && !OPTIONAL.has(key)) throw new Error('unknown metadata key');
-    if (Object.hasOwn(result, key)) throw new Error('duplicate metadata key');
+    if (key !== 'name' && key !== 'description' && !OPTIONAL.has(key)) throw new CatalogValidationError('unknown metadata key');
+    if (Object.hasOwn(result, key)) throw new CatalogValidationError('duplicate metadata key');
     if (key === 'metadata') {
-      if (value.trim()) throw new Error('metadata must be an indented simple mapping');
+      if (value.trim()) throw new CatalogValidationError('metadata must be an indented simple mapping');
       const map = Object.create(null);
       while (index < lines.length && /^ +/.test(lines[index])) {
         const item = /^ {2}([A-Za-z0-9_-]+): *(.*)$/.exec(lines[index++]);
-        if (!item || Object.hasOwn(map, item[1])) throw new Error('invalid metadata mapping');
+        if (!item || Object.hasOwn(map, item[1])) throw new CatalogValidationError('invalid metadata mapping');
         map[item[1]] = scalar(item[2]);
       }
-      if (!Object.keys(map).length) throw new Error('empty metadata mapping');
+      if (!Object.keys(map).length) throw new CatalogValidationError('empty metadata mapping');
       result[key] = map;
     } else if (/^[>|][+-]?$/.test(value.trim())) {
-      if (key === 'name') throw new Error('name must be a one-line scalar');
+      if (key === 'name') throw new CatalogValidationError('name must be a one-line scalar');
       const block = [];
       while (index < lines.length && (/^ {2}/.test(lines[index]) || !lines[index].trim())) {
         block.push(lines[index++].replace(/^ {2}/, ''));
       }
-      if (!block.length) throw new Error('empty multiline scalar');
+      if (!block.length) throw new CatalogValidationError('empty multiline scalar');
       result[key] = block.join(value.trim()[0] === '>' ? ' ' : '\n').trim();
     } else {
       result[key] = scalar(value);
@@ -68,22 +79,22 @@ function metadata(lines) {
 
 function parseSkill(source) {
   const lines = source.replace(/\r\n/g, '\n').split('\n');
-  if (lines[0] !== '---') throw new Error('missing YAML frontmatter');
+  if (lines[0] !== '---') throw new CatalogValidationError('missing YAML frontmatter');
   const closing = lines.indexOf('---', 1);
-  if (closing < 0) throw new Error('unclosed YAML frontmatter');
+  if (closing < 0) throw new CatalogValidationError('unclosed YAML frontmatter');
   const fields = metadata(lines.slice(1, closing));
   if (typeof fields.name !== 'string' || !NAME.test(fields.name) || fields.name.length > 64) {
-    throw new Error('name must be lowercase, hyphenated and at most 64 characters');
+    throw new CatalogValidationError('name must be lowercase, hyphenated and at most 64 characters');
   }
   if (typeof fields.description !== 'string' || !fields.description.trim() || fields.description.length > 1024) {
-    throw new Error('description must contain 1–1024 characters');
+    throw new CatalogValidationError('description must contain 1–1024 characters');
   }
   if (typeof fields.compatibility === 'string' && fields.compatibility.length > 500) {
-    throw new Error('compatibility must contain no more than 500 characters');
+    throw new CatalogValidationError('compatibility must contain no more than 500 characters');
   }
   const body = lines.slice(closing + 1).join('\n');
-  if (!body.trim()) throw new Error('missing skill instructions');
-  if (BODY_PLACEHOLDER.test(source)) throw new Error('unfinished scaffold placeholder');
+  if (!body.trim()) throw new CatalogValidationError('missing skill instructions');
+  if (BODY_PLACEHOLDER.test(source)) throw new CatalogValidationError('unfinished scaffold placeholder');
   return { fields, body };
 }
 
@@ -133,7 +144,7 @@ function checkLinks(source, file, skillRoot, error) {
       let cursor = skillRoot;
       for (const segment of rel.split(sep).filter(Boolean)) {
         cursor = resolve(cursor, segment);
-        if (lstatSync(cursor).isSymbolicLink()) throw new Error('symbolic link');
+        if (lstatSync(cursor).isSymbolicLink()) throw new CatalogValidationError('symbolic link');
       }
     } catch {
       error(file, 'invalid or missing local resource link');
@@ -143,76 +154,85 @@ function checkLinks(source, file, skillRoot, error) {
 
 function readText(file, limit) {
   const stat = lstatSync(file);
-  if (!stat.isFile() || stat.size > limit) throw new Error('nonregular or oversized file');
+  if (!stat.isFile() || stat.size > limit) throw new CatalogValidationError('nonregular or oversized file');
   const contents = new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(file));
-  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(contents)) throw new Error('control character in text');
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(contents)) throw new CatalogValidationError('control character in text');
   return contents;
 }
 
-function inspectDirectory(directory, skillRoot, error) {
-  for (const name of readdirSync(directory).sort()) {
+// Use ordinal locators instead of arbitrary filenames. Even a syntactically
+// valid name can contain a token or personal information. Only constant,
+// recognized resource names may be emitted. Ordinals are 1-based in sorted
+// directory order and permit locating an entry without exposing its name.
+function inspectDirectory(directory, skillRoot, locator, error) {
+  for (const [index, name] of readdirSync(directory).sort().entries()) {
+    const entry = `${locator} / entry #${index + 1}`;
+    const where = directory === skillRoot && (name === 'SKILL.md' || RESOURCE.has(name))
+      ? `${entry} (${name})` : entry;
     const file = resolve(directory, name);
     const lower = name.toLowerCase();
     const stat = lstatSync(file);
-    if (stat.isSymbolicLink()) { error(file, 'symbolic links are not allowed'); continue; }
+    if (stat.isSymbolicLink()) { error(where, 'symbolic links are not allowed'); continue; }
     if (name.startsWith('.') || /\.(?:pem|key|pfx|p12|sqlite|db)$/i.test(name) ||
         /^(?:credentials?|secrets?|id_rsa|id_ed25519)(?:\.[^.]+)?$/i.test(name)) {
-      error(file, 'credential-like or hidden path is not allowed'); continue;
+      error(where, 'credential-like or hidden path is not allowed'); continue;
     }
     if (stat.isDirectory()) {
       if (directory === skillRoot && !RESOURCE.has(name)) {
-        error(file, 'unsupported skill resource directory'); continue;
+        error(where, 'unsupported skill resource directory'); continue;
       }
-      inspectDirectory(file, skillRoot, error);
+      inspectDirectory(file, skillRoot, where, error);
       continue;
     }
-    if (!stat.isFile() || stat.size > FILE_LIMIT) { error(file, 'unsupported or oversized file'); continue; }
+    if (!stat.isFile() || stat.size > FILE_LIMIT) { error(where, 'unsupported or oversized file'); continue; }
     if (directory === skillRoot && name !== 'SKILL.md') {
-      error(file, 'skill root must contain only SKILL.md and resource directories'); continue;
+      error(where, 'skill root must contain only SKILL.md and resource directories'); continue;
     }
     const ext = extname(lower);
     if (ASSET.has(ext) && relative(skillRoot, file).split(sep)[0] === 'assets') continue;
-    if (!TEXT.has(ext)) { error(file, 'unsupported text resource format'); continue; }
+    if (!TEXT.has(ext)) { error(where, 'unsupported text resource format'); continue; }
     try {
       const contents = readText(file, name === 'SKILL.md' ? SKILL_LIMIT : FILE_LIMIT);
-      if (SECRET.test(contents)) error(file, 'possible credential material');
-      if (ext === '.md') checkLinks(contents, file, skillRoot, error);
+      if (SECRET.test(contents)) error(where, 'possible credential material');
+      if (ext === '.md') checkLinks(contents, file, skillRoot, (_file, message) => error(where, message));
     } catch (issue) {
-      error(file, 'invalid text resource: ' + issue.message);
+      error(where, 'invalid text resource: ' + safeIssue(issue, 'could not safely read or decode text'));
     }
   }
 }
 
 export function validateCatalog(catalogRoot) {
-  const root = resolve(catalogRoot);
   const errors = [];
   let skillCount = 0;
-  const error = (file, message) => errors.push((relative(root, file) || '.') + ': ' + message);
+  const error = (locator, message) => errors.push(locator + ': ' + message);
   try {
+    if (typeof catalogRoot !== 'string' || !catalogRoot) throw new CatalogValidationError('catalog path must be a nonempty string');
+    const root = resolve(catalogRoot);
     const stat = lstatSync(root);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('root must be a real directory');
-    for (const name of readdirSync(root).sort()) {
+    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new CatalogValidationError('root must be a real directory');
+    for (const [index, name] of readdirSync(root).sort().entries()) {
+      const locator = `catalog entry #${index + 1}`;
       const skillRoot = resolve(root, name);
       try {
         const item = lstatSync(skillRoot);
         if (item.isSymbolicLink() || !item.isDirectory() || !NAME.test(name) || name.length > 64) {
-          error(skillRoot, 'invalid skill directory');
+          error(locator, 'invalid skill directory');
           continue;
         }
         skillCount++;
         const skillFile = resolve(skillRoot, 'SKILL.md');
         const stat = lstatSync(skillFile);
-        if (stat.isSymbolicLink() || !stat.isFile()) throw new Error('SKILL.md must be a regular file');
+        if (stat.isSymbolicLink() || !stat.isFile()) throw new CatalogValidationError('SKILL.md must be a regular file');
         const { fields } = parseSkill(readText(skillFile, SKILL_LIMIT));
-        if (fields.name !== name) error(skillFile, 'metadata name does not match directory');
-        inspectDirectory(skillRoot, skillRoot, error);
+        if (fields.name !== name) error(`${locator} / SKILL.md`, 'metadata name does not match directory');
+        inspectDirectory(skillRoot, skillRoot, locator, error);
       } catch (issue) {
-        error(skillRoot, issue.code === 'ENOENT' ? 'missing SKILL.md or resource' : issue.message);
+        error(locator, issue?.code === 'ENOENT' ? 'missing SKILL.md or resource' : safeIssue(issue, 'could not safely inspect skill directory or resources'));
       }
     }
-    if (!skillCount) error(root, 'catalog must contain at least one skill');
+    if (!skillCount) error('catalog', 'catalog must contain at least one skill');
   } catch (issue) {
-    error(root, issue.code === 'ENOENT' ? 'missing catalog directory' : issue.message);
+    error('catalog', issue?.code === 'ENOENT' ? 'missing catalog directory' : safeIssue(issue, 'could not safely inspect catalog directory'));
   }
   return { skillCount, errors };
 }
