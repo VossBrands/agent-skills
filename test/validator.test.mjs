@@ -80,6 +80,49 @@ test('rejects missing links, escapes and unsafe resource protocols', t => {
   fails(root, /unsafe local/);
 });
 
+test('checks links in indented paragraph and nested list continuations', t => {
+  const { root, folder } = fixture(t);
+  const cases = [
+    ['- Step one\n  - Step two\n    [Missing](references/nonexistent.md)', /missing local resource/],
+    ['- Step one\n  - Step two\n    [Escape](../outside.md)', /escapes skill/],
+    ['- Step one\n  - Step two\n\n    [Encoded](%2e%2e/outside.md)', /escapes skill/],
+    ['1. Step one\n   1. Step two\n      [Missing](references/nonexistent.md)', /missing local resource/],
+    ['- Step one\n  - Step two\n\t[Missing](references/nonexistent.md)', /missing local resource/],
+    ['Paragraph continues below.\n    [Missing](references/nonexistent.md)', /missing local resource/],
+    ['**\n    [Missing](references/nonexistent.md)', /missing local resource/],
+    ['Example\n=== text\n    [Missing](references/nonexistent.md)', /missing local resource/],
+    ['=======\n    [Missing](references/nonexistent.md)', /missing local resource/],
+    ['- Step one\n  ***\n    [Missing](references/nonexistent.md)', /missing local resource/],
+    ['- Step one\n  Example\n  =======\n    [Missing](references/nonexistent.md)', /missing local resource/],
+  ];
+  for (const [body, expected] of cases) {
+    writeFileSync(join(folder, 'SKILL.md'), valid + '\n' + body + '\n');
+    fails(root, expected);
+  }
+});
+
+test('accepts resolved nested links and skips unambiguous code examples', t => {
+  const { root, folder } = fixture(t);
+  mkdirSync(join(folder, 'references'));
+  writeFileSync(join(folder, 'references', 'guide.md'), '# Guide\n');
+  for (const body of [
+    '- Step one\n  - Step two\n    [Guide](references/guide.md)',
+    '- Step one\n  - Step two\n\n    [Guide](references/guide.md)',
+    'Standalone code example:\n\n    [Example](missing.md)\n    [Another](../outside.md)\n\n    [Third](missing.md)',
+    '~~~md\n[Example](missing.md)\n~~~',
+    '# Code example\n    [Example](missing.md)',
+    '***\n    [Example](missing.md)',
+    '* * *\n    [Example](missing.md)',
+    '___\n    [Example](missing.md)',
+    'Example\n=======\n    [Example](missing.md)',
+    'Example\n-\n    [Example](missing.md)',
+    '- Step one\n  - Step two\n    [Guide](references/guide.md)\n\nSeparate paragraph.\n\n    [Example](missing.md)'
+  ]) {
+    writeFileSync(join(folder, 'SKILL.md'), valid + '\n' + body + '\n');
+    assert.deepEqual(validateCatalog(root).errors, []);
+  }
+});
+
 test('rejects YAML-invalid plain scalars with a trailing colon or leading backtick', t => {
   const { root, folder } = fixture(t);
   const description = 'Review a small code change when asked.';
