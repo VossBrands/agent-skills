@@ -105,18 +105,60 @@ function assertInside(root, pathname) {
 
 function withoutCode(markdown, { skipIndented = true, stripInline = true } = {}) {
   let fence;
+  let blockBoundary = true;
+  let possibleList = false;
+  let indentedCode = false;
+  let plainParagraph = false;
   return markdown.split('\n').map(line => {
     const marker = /^ {0,3}(~{3,}|[\x60]{3,})(.*)$/.exec(line);
     if (fence) {
       if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length &&
-          /^[ \t\r]*$/.test(marker[2])) fence = undefined;
+          /^[ \t\r]*$/.test(marker[2])) {
+        fence = undefined;
+        blockBoundary = true;
+        plainParagraph = false;
+      }
       return '';
     }
     if (marker && (marker[1][0] !== '\x60' || !marker[2].includes('\x60'))) {
       fence = marker[1];
+      indentedCode = false;
+      plainParagraph = false;
       return '';
     }
-    if (skipIndented && /^(?: {4}|\t)/.test(line)) return '';
+    if (!line.trim()) {
+      blockBoundary = true;
+      plainParagraph = false;
+      return '';
+    }
+    if (skipIndented) {
+      // Four leading spaces can be continuation text in a paragraph or a
+      // list item, not necessarily a code block. Only omit standalone
+      // indented code that starts at a known block boundary outside a
+      // possible list; retain ambiguous lines for conservative link checks.
+      const indented = /^(?: {4}|\t)/.test(line);
+      if (indented && (indentedCode || (blockBoundary && !possibleList))) {
+        indentedCode = true;
+        blockBoundary = false;
+        plainParagraph = false;
+        return '';
+      }
+      indentedCode = false;
+      // A top-level thematic break or a setext underline immediately after
+      // plain paragraph text closes that block. Do not infer these boundaries
+      // in a possible list, where indentation has container-relative meaning.
+      const thematicBreak = /^ {0,3}(?:\*(?:[ \t]*\*){2,}|-(?:[ \t]*-){2,}|_(?:[ \t]*_){2,})[ \t\r]*$/.test(line);
+      const setextHeading = plainParagraph && /^ {0,3}(?:=+|-+)[ \t\r]*$/.test(line);
+      if (!possibleList && (thematicBreak || setextHeading)) {
+        blockBoundary = true;
+        plainParagraph = false;
+        return line;
+      }
+      if (/^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/.test(line)) possibleList = true;
+      else if (blockBoundary && /^\S/.test(line)) possibleList = false;
+      blockBoundary = !possibleList && /^ {0,3}#{1,6}(?:[ \t]|$)/.test(line);
+      plainParagraph = !possibleList && !blockBoundary && /^ {0,3}[^ \t#><]/.test(line);
+    }
     return stripInline ? line.replace(/\x60[^\x60\n]*\x60/g, '') : line;
   }).join('\n');
 }
